@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Playlist → MP3 ZIP</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0a0a0a; color: #e0e0e0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+  .container { max-width: 560px; width: 90%; text-align: center; }
+  h1 { font-size: 2.2rem; margin-bottom: .3rem; }
+  h1 span { color: #1db954; }
+  .sub { color: #888; margin-bottom: 2rem; font-size: .95rem; }
+  .input-row { display: flex; gap: .5rem; margin-bottom: 1.5rem; }
+  input { flex: 1; padding: .85rem 1rem; border-radius: 12px; border: 1px solid #333; background: #1a1a1a; color: #fff; font-size: 1rem; outline: none; transition: border .2s; }
+  input:focus { border-color: #1db954; }
+  button { padding: .85rem 1.8rem; border-radius: 12px; border: none; background: #1db954; color: #000; font-weight: 700; font-size: 1rem; cursor: pointer; transition: opacity .2s; }
+  button:hover { opacity: .85; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .log { background: #111; border-radius: 12px; padding: 1rem; text-align: left; max-height: 300px; overflow-y: auto; font-size: .85rem; line-height: 1.6; display: none; margin-bottom: 1rem; }
+  .log.show { display: block; }
+  .log p { color: #aaa; }
+  .progress-bar { height: 6px; background: #222; border-radius: 3px; margin-bottom: 1rem; display: none; }
+  .progress-bar.show { display: block; }
+  .progress-bar .fill { height: 100%; background: #1db954; border-radius: 3px; transition: width .3s; width: 0; }
+  .error { color: #ff4444; margin: 1rem 0; }
+  .download-btn { display: none; margin-top: 1rem; padding: 1rem 2rem; font-size: 1.1rem; background: #1db954; }
+  .download-btn.show { display: inline-block; }
+  .supported { color: #555; font-size: .8rem; margin-top: 2rem; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>🎵 Playlist → <span>ZIP</span></h1>
+  <p class="sub">Paste a YouTube or Spotify playlist URL, get all MP3s in a ZIP</p>
+  
+  <div class="input-row">
+    <input id="url" type="text" placeholder="https://youtube.com/playlist?list=... or https://open.spotify.com/playlist/...">
+    <button id="go" onclick="start()">Download</button>
+  </div>
+  
+  <div class="progress-bar" id="pbar"><div class="fill" id="pfill"></div></div>
+  <div class="log" id="log"></div>
+  <p class="error" id="error"></p>
+  <button class="download-btn" id="dlbtn" onclick="dl()">⬇️ Download ZIP</button>
+  
+  <p class="supported">Supports YouTube & Spotify playlists (up to 100 tracks)</p>
+</div>
+
+<script>
+let jobId = null;
+let pollTimer = null;
+
+async function start() {
+  const url = document.getElementById('url').value.trim();
+  if (!url) return;
+  
+  document.getElementById('go').disabled = true;
+  document.getElementById('error').textContent = '';
+  document.getElementById('dlbtn').classList.remove('show');
+  const log = document.getElementById('log');
+  log.innerHTML = '';
+  log.classList.add('show');
+  document.getElementById('pbar').classList.add('show');
+  document.getElementById('pfill').style.width = '0%';
+  
+  try {
+    const res = await fetch('/api/download', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({url})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Failed');
+    jobId = data.job_id;
+    pollTimer = setInterval(pollStatus, 1500);
+  } catch(e) {
+    document.getElementById('error').textContent = e.message;
+    document.getElementById('go').disabled = false;
+  }
+}
+
+async function pollStatus() {
+  if (!jobId) return;
+  try {
+    const res = await fetch(`/api/status/${jobId}`);
+    const data = await res.json();
+    
+    const log = document.getElementById('log');
+    log.innerHTML = data.progress.map(p => `<p>${p}</p>`).join('');
+    log.scrollTop = log.scrollHeight;
+    
+    if (data.total > 0) {
+      const pct = Math.round((data.done / data.total) * 100);
+      document.getElementById('pfill').style.width = pct + '%';
+    }
+    
+    if (data.status === 'complete') {
+      clearInterval(pollTimer);
+      document.getElementById('dlbtn').classList.add('show');
+      document.getElementById('go').disabled = false;
+      document.getElementById('pfill').style.width = '100%';
+    } else if (data.status === 'error') {
+      clearInterval(pollTimer);
+      document.getElementById('error').textContent = data.error;
+      document.getElementById('go').disabled = false;
+    }
+  } catch(e) {}
+}
+
+function dl() {
+  window.location.href = `/api/download/${jobId}`;
+}
+</script>
+</body>
+</html>
