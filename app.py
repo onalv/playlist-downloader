@@ -109,14 +109,14 @@ async def download_youtube(job_id: str, url: str, tmp_dir: str):
     job["progress"].append(f"📋 Found {len(lines)} tracks" + (f" (limiting to {total})" if len(lines) > 100 else ""))
     job["status"] = "downloading"
     
-    # Download with yt-dlp
+    # Download with yt-dlp - use simple numeric names to avoid special char issues
     proc = await asyncio.create_subprocess_exec(
         "yt-dlp",
         "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192K",
-        "--output", os.path.join(tmp_dir, "%(playlist_index|00)s - %(artist|)s%(artist& - |)s%(title)s.%(ext)s"),
+        "--output", os.path.join(tmp_dir, "%(playlist_index|00)s - %(title)s.%(ext)s"),
         "--playlist-items", f"1:{total}",
         "--no-overwrites",
-        "--progress",
+        "--progress", "--newline",
         url,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
     )
@@ -126,15 +126,16 @@ async def download_youtube(job_id: str, url: str, tmp_dir: str):
         if not line:
             break
         text = line.decode().strip()
-        if "[download] Downloading item" in text or "[download] Destination:" in text:
-            job["done"] = len(list(Path(tmp_dir).glob("*.mp3")))
+        if "[download] Downloading item" in text or "[download] Destination:" in text or "[ExtractAudio]" in text:
+            job["done"] = len(list(Path(tmp_dir).rglob("*.mp3")))
             job["progress"].append(f"🎵 {text[:100]}")
-            # Keep progress log manageable
             if len(job["progress"]) > 50:
                 job["progress"] = job["progress"][-30:]
+        elif "ERROR" in text:
+            job["progress"].append(f"⚠️ {text[:150]}")
     
     await proc.wait()
-    job["done"] = len(list(Path(tmp_dir).glob("*.mp3")))
+    job["done"] = len(list(Path(tmp_dir).rglob("*.mp3")))
 
 async def download_spotify(job_id: str, url: str, tmp_dir: str):
     job = jobs[job_id]
@@ -204,19 +205,32 @@ async def download_spotify(job_id: str, url: str, tmp_dir: str):
     
     for i, track in enumerate(tracks):
         query = track["query"]
-        safe_artist = re.sub(r'[^\w\s-]', '', track['artist'])[:50]
-        safe_name = re.sub(r'[^\w\s-]', '', track['name'])[:50]
+        # Use a simple numeric filename to avoid all special char issues
+        out_template = os.path.join(tmp_dir, f"{i+1:02d}.%(ext)s")
         job["progress"].append(f"🎵 [{i+1}/{total}] {query[:80]}")
         
         dl_proc = await asyncio.create_subprocess_exec(
             "yt-dlp", "--extract-audio", "--audio-format", "mp3", "--audio-quality", "192K",
-            "--output", os.path.join(tmp_dir, f"{i+1:02d} - {safe_artist} - {safe_name}.%(ext)s"),
+            "--output", out_template,
             "--default-search", "ytsearch",
             "--no-playlist",
             query,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
         )
-        await dl_proc.communicate()
+        out, _ = await dl_proc.communicate()
+        
+        # Rename the file to a nice name after download
+        safe_artist = re.sub(r'[^\w\s\-\.]', '', track['artist']).strip()[:50]
+        safe_name = re.sub(r'[^\w\s\-\.]', '', track['name']).strip()[:50]
+        expected = os.path.join(tmp_dir, f"{i+1:02d}.mp3")
+        nice_name = os.path.join(tmp_dir, f"{i+1:02d} - {safe_artist} - {safe_name}.mp3")
+        if os.path.exists(expected):
+            os.rename(expected, nice_name)
+        else:
+            # Log the error for debugging
+            output_text = out.decode()[-200:] if out else "no output"
+            job["progress"].append(f"⚠️ Failed: {output_text}")
+        
         job["done"] = len(list(Path(tmp_dir).rglob("*.mp3")))
         if len(job["progress"]) > 50:
             job["progress"] = job["progress"][-30:]
